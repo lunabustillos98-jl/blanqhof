@@ -94,10 +94,13 @@ app.post('/api/inventario', (req, res) => {
               const linkQuery = `
                 UPDATE inventario 
                 SET idTarimaPadre = ? 
-                WHERE (numTarima = ? OR numTarima = ?) 
-                  AND (numCaseta = ? OR numCaseta = ?)
-                  AND idTarimaPadre IS NULL
-                ORDER BY id DESC LIMIT 30
+                WHERE id IN (
+                  SELECT id FROM inventario
+                  WHERE (numTarima = ? OR numTarima = ?) 
+                    AND (numCaseta = ? OR numCaseta = ?)
+                    AND idTarimaPadre IS NULL
+                  ORDER BY id DESC LIMIT 30
+                )
               `;
               db.run(linkQuery, [idDinamico, numTarima, Number(numTarima), numCaseta, `C${numCaseta}`], (errL) => {
                 if (errL) console.error('Error vinculando cajas automáticas:', errL.message);
@@ -244,10 +247,14 @@ app.get('/api/inventario/cajas/tarima/:idDinamico', (req, res) => {
   const { idDinamico } = req.params;
   
   // LA GRAN MEJORA: Buscar por el ID de Tarima Padre (vínculo directo)
+  // FILTRO: No incluir cajas que ya tengan un registro 'SALIDA' en bodega_movimientos
   const query = `
     SELECT id, idCajaDinamico, marca, pesoKg, numCaja, fechaHora, idTarimaPadre
     FROM inventario 
-    WHERE idTarimaPadre = ?
+    WHERE idTarimaPadre = ? 
+      AND idCajaDinamico NOT IN (
+        SELECT idDinamico FROM bodega_movimientos WHERE tipo = 'SALIDA'
+      )
     ORDER BY id ASC
   `;
   
@@ -470,9 +477,12 @@ app.post('/api/print/printTarima', (req, res) => {
               // VINCULACIÓN: Marcar cajas con el ID de tarima
               const linkQuery = `
                 UPDATE inventario SET idTarimaPadre = ? 
-                WHERE numTarima = ? AND (numCaseta = ? OR numCaseta = ?)
-                AND idTarimaPadre IS NULL
-                ORDER BY id DESC LIMIT ?
+                WHERE id IN (
+                  SELECT id FROM inventario
+                  WHERE numTarima = ? AND (numCaseta = ? OR numCaseta = ?)
+                  AND idTarimaPadre IS NULL
+                  ORDER BY id DESC LIMIT ?
+                )
               `;
               db.run(linkQuery, [newIdDinamico, numTarima, numCaseta, `C${numCaseta}`, cantidadCajas], (errL) => {
                 if (errL) console.error("Error vinculando cajas por impresión:", errL.message);
@@ -520,9 +530,12 @@ app.post('/api/bodega/legado', (req, res) => {
     const nc = String(numCaseta).replace('C', '');
     const linkQuery = `
       UPDATE inventario SET idTarimaPadre = ? 
-      WHERE (numTarima = ? OR numTarima = ?) AND (numCaseta = ? OR numCaseta = ?)
-      AND idTarimaPadre IS NULL
-      ORDER BY id DESC LIMIT ?
+      WHERE id IN (
+        SELECT id FROM inventario
+        WHERE (numTarima = ? OR numTarima = ?) AND (numCaseta = ? OR numCaseta = ?)
+        AND idTarimaPadre IS NULL
+        ORDER BY id DESC LIMIT ?
+      )
     `;
     db.run(linkQuery, [newIdDinamico, nt, Number(nt), nc, `C${nc}`, cantidad || 30], (errL) => {
       if (errL) console.error('Error vinculando cajas legadas:', errL.message);
@@ -700,26 +713,73 @@ app.post('/api/bodega/salida-escaner', (req, res) => {
   // 1. Verificar si existe la entrada de esa tarima o caja
   const queryEntrada = "SELECT * FROM bodega_movimientos WHERE idDinamico = ? AND tipo = 'ENTRADA'";
   db.get(queryEntrada, [idDinamico], (err, entrada) => {
-    if (err) return res.status(500).json({ success: false, message: 'Error al buscar la tarima' });
-    if (!entrada) return res.status(404).json({ success: false, message: 'Tarima no encontrada en la bodega' });
+    if (err) return res.status(500).json({ success: false, message: 'Error al buscar en bodega' });
+    
+    const procesarSalida = (itemMarca, itemCant, itemTarimas, itemIdDinamico) => {
+      // Verificar que no exista ya una salida
+      const querySalida = "SELECT id FROM bodega_movimientos WHERE idDinamico = ? AND tipo = 'SALIDA'";
+      db.get(querySalida, [itemIdDinamico], (errS, salida) => {
+        if (errS) return res.status(500).json({ success: false, message: 'Error de base de datos' });
+        if (salida) return res.status(400).json({ success: false, message: 'Este elemento ya fue registrado de salida' });
 
-    // 2. Verificar que no exista ya una salida para esta misma tarima o caja
-    const querySalida = "SELECT id FROM bodega_movimientos WHERE idDinamico = ? AND tipo = 'SALIDA'";
-    db.get(querySalida, [idDinamico], (err, salida) => {
-      if (err) return res.status(500).json({ success: false, message: 'Error de base de datos' });
-      if (salida) return res.status(400).json({ success: false, message: 'Este elemento ya fue registrado de salida' });
-
-      // 3. Registrar la SALIDA
-      const isBox = idDinamico.startsWith('C-');
-      const insertSalida = `
-        INSERT INTO bodega_movimientos (marca, tipo, cantidad, cantidadTarimas, idDinamico, origen_destino, notas, fechaHora)
-        VALUES (?, 'SALIDA', ?, ?, ?, 'Destino: Despacho / Salida', 'Salida por Escáner', datetime('now', 'localtime'))
-      `;
-      db.run(insertSalida, [entrada.marca, entrada.cantidad, entrada.cantidadTarimas, idDinamico], function(errInsert) {
-        if (errInsert) return res.status(500).json({ success: false, message: 'Error al registrar la salida' });
-        res.json({ success: true, message: `Salida de ${isBox ? 'Caja Individual' : 'Tarima'} (${idDinamico}) registrada correctamente` });
+        const isBox = itemIdDinamico.startsWith('C-');
+        const insertSalida = `
+          INSERT INTO bodega_movimientos (marca, tipo, cantidad, cantidadTarimas, idDinamico, origen_destino, notas, fechaHora)
+          VALUES (?, 'SALIDA', ?, ?, ?, 'Destino: Despacho / Salida', 'Salida por Escáner', datetime('now', 'localtime'))
+        `;
+        db.run(insertSalida, [itemMarca, itemCant, itemTarimas, itemIdDinamico], function(errInsert) {
+          if (errInsert) return res.status(500).json({ success: false, message: 'Error al registrar la salida' });
+          res.json({ 
+            success: true, 
+            message: `Salida de ${isBox ? 'Caja Individual' : 'Tarima'} (${itemIdDinamico}) registrada con ${itemCant} cajas`,
+            cantidad: itemCant 
+          });
+        });
       });
-    });
+    };
+
+    if (entrada) {
+      if (idDinamico.startsWith('TRM-')) {
+        // CALCULAR CANTIDAD RESTANTE REAL (Total - Salidas de cajas hijas)
+        const queryRestante = `
+          SELECT ? - COUNT(*) as realQty FROM bodega_movimientos s
+          JOIN inventario i ON i.idCajaDinamico = s.idDinamico
+          WHERE i.idTarimaPadre = ? AND s.tipo = 'SALIDA'
+        `;
+        return db.get(queryRestante, [entrada.cantidad, idDinamico], (errR, rowR) => {
+          const actualCant = rowR ? rowR.realQty : entrada.cantidad;
+          procesarSalida(entrada.marca, actualCant, entrada.cantidadTarimas, idDinamico);
+        });
+      }
+      return procesarSalida(entrada.marca, entrada.cantidad, entrada.cantidadTarimas, idDinamico);
+    } 
+
+    // AUTO-DESARME: Si no se encontró en bodega y es una CAJA
+    if (!entrada && idDinamico.startsWith('C-')) {
+      const qCajaInv = "SELECT marca, idTarimaPadre FROM inventario WHERE idCajaDinamico = ?";
+      return db.get(qCajaInv, [idDinamico], (errCaja, cajaInv) => {
+        if (errCaja || !cajaInv) return res.status(404).json({ success: false, message: 'Caja no encontrada en el sistema' });
+        if (!cajaInv.idTarimaPadre) return res.status(400).json({ success: false, message: 'Caja suelta no ingresada a bodega sin tarima padre' });
+        
+        const tarimaPadre = cajaInv.idTarimaPadre;
+        
+        // Revisar tarima padre en bodega
+        const qTarPadre = "SELECT * FROM bodega_movimientos WHERE idDinamico = ? AND tipo = 'ENTRADA'";
+        db.get(qTarPadre, [tarimaPadre], (errTP, tPadre) => {
+          if (errTP || !tPadre) return res.status(404).json({ success: false, message: 'Tarima padre no está en la bodega' });
+          
+          db.get("SELECT id FROM bodega_movimientos WHERE idDinamico = ? AND tipo = 'SALIDA'", [tarimaPadre], (errTS, tSalida) => {
+            if (errTS) return res.status(500).json({ success: false, message: 'Error verificando tarima padre' });
+            if (tSalida) return res.status(400).json({ success: false, message: 'La Tarima Padre ya fue despachada/desarmada' });
+            
+            // Simplemente despachamos la caja hija, sin desarmar la tarima principal (Mantenemos la tarima como parcial)
+            procesarSalida(tPadre.marca, 1, 0, idDinamico);
+          });
+        });
+      });
+    }
+
+    return res.status(404).json({ success: false, message: 'Elemento no encontrado en bodega' });
   });
 });
 
@@ -778,15 +838,42 @@ app.post('/api/bodega/desarmar', (req, res) => {
 // Obtener el stock actual por marca
 app.get('/api/bodega/stock', (req, res) => {
   const query = `
+    WITH ActivePallets AS (
+      SELECT 
+        e.marca,
+        (e.cantidad - COALESCE((
+            SELECT COUNT(*) FROM bodega_movimientos s
+            JOIN inventario i ON i.idCajaDinamico = s.idDinamico
+            WHERE i.idTarimaPadre = e.idDinamico AND s.tipo = 'SALIDA'
+        ), 0)) as realQty
+      FROM bodega_movimientos AS e
+      WHERE e.tipo = 'ENTRADA' AND e.idDinamico LIKE 'TRM-%'
+      AND NOT EXISTS (
+        SELECT 1 FROM bodega_movimientos AS s 
+        WHERE s.tipo = 'SALIDA' AND s.idDinamico = e.idDinamico
+      )
+    ),
+    SueltasStats AS (
+      SELECT 
+        marca,
+        SUM(CASE WHEN tipo = 'ENTRADA' AND (idDinamico LIKE 'C-%' OR idDinamico IS NULL) THEN cantidad ELSE 0 END) - 
+        SUM(CASE WHEN tipo = 'SALIDA' AND (idDinamico LIKE 'C-%' OR idDinamico IS NULL) THEN cantidad ELSE 0 END) as qtySueltas
+      FROM bodega_movimientos
+      GROUP BY marca
+    ),
+    Brands AS (
+      SELECT marca FROM ActivePallets UNION SELECT marca FROM SueltasStats
+    )
     SELECT 
-      marca,
-      SUM(CASE WHEN tipo = 'ENTRADA' AND idDinamico LIKE 'TRM-%' THEN 1 ELSE 0 END) - 
-      SUM(CASE WHEN tipo = 'SALIDA' AND idDinamico LIKE 'TRM-%' THEN 1 ELSE 0 END) as stockTarimas,
-      SUM(CASE WHEN tipo = 'ENTRADA' AND (idDinamico LIKE 'C-%' OR idDinamico IS NULL) THEN cantidad ELSE 0 END) - 
-      SUM(CASE WHEN tipo = 'SALIDA' AND (idDinamico LIKE 'C-%' OR idDinamico IS NULL) THEN cantidad ELSE 0 END) as stockCajasSueltas
-    FROM bodega_movimientos
-    GROUP BY marca
-    HAVING stockTarimas > 0 OR stockCajasSueltas > 0
+      b.marca,
+      COALESCE(SUM(CASE WHEN ap.realQty = 30 THEN 1 ELSE 0 END), 0) as stockTarimasCompletas,
+      COALESCE(SUM(CASE WHEN ap.realQty < 30 AND ap.realQty > 0 THEN 1 ELSE 0 END), 0) as stockTarimasIncompletas,
+      COALESCE(SUM(ap.realQty), 0) + COALESCE(ss.qtySueltas, 0) as totalCajas
+    FROM Brands b
+    LEFT JOIN ActivePallets ap ON ap.marca = b.marca
+    LEFT JOIN SueltasStats ss ON ss.marca = b.marca
+    GROUP BY b.marca
+    HAVING stockTarimasCompletas > 0 OR stockTarimasIncompletas > 0 OR totalCajas > 0
   `;
 
   db.all(query, [], (err, rows) => {
@@ -808,13 +895,22 @@ app.get('/api/bodega/stock', (req, res) => {
 // Obtener el stock detallado (Tarimas individualizadas que siguen en Bodega)
 app.get('/api/bodega/stock/detalles', (req, res) => {
   const query = `
-    SELECT * FROM bodega_movimientos AS e
-    WHERE tipo = 'ENTRADA' 
-    AND idDinamico IS NOT NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM bodega_movimientos AS s 
-      WHERE s.tipo = 'SALIDA' AND s.idDinamico = e.idDinamico
+    SELECT * FROM (
+      SELECT e.*, 
+        e.cantidad - COALESCE((
+            SELECT COUNT(*) FROM bodega_movimientos s
+            JOIN inventario i ON i.idCajaDinamico = s.idDinamico
+            WHERE i.idTarimaPadre = e.idDinamico AND s.tipo = 'SALIDA'
+        ), 0) as cantidadRestante
+      FROM bodega_movimientos AS e
+      WHERE tipo = 'ENTRADA' 
+      AND e.idDinamico IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM bodega_movimientos AS s 
+        WHERE s.tipo = 'SALIDA' AND s.idDinamico = e.idDinamico
+      )
     )
+    WHERE cantidadRestante > 0
     ORDER BY fechaHora DESC
   `;
 

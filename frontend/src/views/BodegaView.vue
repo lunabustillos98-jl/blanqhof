@@ -3,35 +3,58 @@
     <div class="header-actions">
       <h2>Inventario de Bodega</h2>
       <div class="action-buttons">
-        <button @click="showModalTraslado = true" class="btn btn-info" style="margin-right: 10px; background-color: #17a2b8; color: white;">
-          🔄 Acompletar Tarimas
-        </button>
-        <button @click="showModalDesarmar = true" class="btn btn-warning" style="margin-right: 10px;">
-          🔨 Desarmar Tarima
-        </button>
         <button @click="showModal = true" class="btn btn-secondary">
           <span>+</span> Ajuste Manual
         </button>
       </div>
     </div>
 
-    <!-- Escáner Rápido -->
-    <div class="scanner-card card">
-      <div class="scanner-input-group">
-        <label for="scannerInput">🔌 Salida Rápida (Escáner):</label>
+    <!-- Módulo de Despachos (Check-out) -->
+    <div class="scanner-card card dispatch-module">
+      <div class="dispatch-header">
+        <h3>📦 Despacho de Pedidos</h3>
+        <div class="meta-setup">
+          <label>Cajas Requeridas (Meta):</label>
+          <input type="number" v-model.number="dispatchMeta" placeholder="Opcional Ej. 35" min="1" class="meta-input">
+          <button @click="resetDispatch" class="btn btn-sm btn-clear" title="Limpiar sesión actual">🔄 Nueva Sesión</button>
+        </div>
+      </div>
+      
+      <div class="dispatch-progress" :class="{'success': dispatchMeta > 0 && dispatchCount === dispatchMeta, 'over': dispatchMeta > 0 && dispatchCount > dispatchMeta}">
+        <span class="count-text">{{ dispatchCount }} <small>cajas despachadas</small></span>
+        <span v-if="dispatchMeta > 0" class="meta-text">/ {{ dispatchMeta }} meta</span>
+      </div>
+      
+      <div class="scanner-input-group" style="margin-top: 15px;">
         <div class="input-row">
           <input 
             id="scannerInput" 
             type="text" 
             v-model="escaneoId" 
             @keyup.enter="procesarEscaneo" 
-            placeholder="Escanee o escriba el ID de la Tarima o Caja Individual..."
+            placeholder="Pistolear Tarima Completa o Caja Individual..."
             ref="scannerInputRef"
           >
-          <button @click="procesarEscaneo" class="btn btn-primary" :disabled="!escaneoId || procesandoEscaneo">
+          <button @click="procesarEscaneo" class="btn btn-primary" :disabled="!escaneoId || procesandoEscaneo || (dispatchMeta > 0 && dispatchCount >= dispatchMeta)">
             {{ procesandoEscaneo ? 'Procesando...' : 'Dar Salida' }}
           </button>
         </div>
+      </div>
+      
+      <!-- Lista de elementos despachados en esta sesión -->
+      <div v-if="dispatchSession.length > 0" class="dispatch-session-list">
+        <ul class="session-list">
+          <li v-for="(item, index) in dispatchSession" :key="index" :class="item.tipo">
+            <span>✅ {{ item.id }}</span>
+            <span class="item-qty">+{{ item.cantidad }} cajas</span>
+          </li>
+        </ul>
+      </div>
+      <div v-if="dispatchMeta > 0 && dispatchCount === dispatchMeta" class="dispatch-success-banner">
+        🎉 ¡Pedido Alcanzado Exitosamente!
+      </div>
+      <div v-if="dispatchMeta > 0 && dispatchCount > dispatchMeta" class="dispatch-warning-banner">
+        ⚠️ ¡Te pasaste de la meta por {{ dispatchCount - dispatchMeta }} cajas!
       </div>
     </div>
 
@@ -43,17 +66,21 @@
       </div>
       <div class="stock-grid">
         <div v-if="loadingStock" class="loading">Cargando stock...</div>
-        <div v-else-if="stock.length === 0" class="no-data">No hay stock registrado en bodega.</div>
-        <div v-for="item in stock" :key="item.marca" class="stock-card">
+        <div v-else-if="resumenStock.length === 0" class="no-data">No hay stock registrado en bodega.</div>
+        <div v-for="item in resumenStock" :key="item.marca" class="stock-card">
           <div class="brand-name">{{ item.marca }}</div>
           <div class="quantity-group">
             <div class="stat-box">
-              <div class="quantity highlight">{{ item.stockTarimas }}</div>
-              <div class="unit">Tarimas<br>Completas</div>
+              <div class="quantity highlight-green">{{ item.completas }}</div>
+              <div class="unit">Completas<br>🟢</div>
             </div>
             <div class="stat-box">
-              <div class="quantity">{{ item.stockCajasSueltas }}</div>
-              <div class="unit">Cajas<br>Sueltas</div>
+              <div class="quantity highlight-yellow">{{ item.incompletas }}</div>
+              <div class="unit">Abiertas<br>🟡</div>
+            </div>
+            <div class="stat-box">
+              <div class="quantity">{{ item.total }}</div>
+              <div class="unit">Cajas<br>Totales</div>
             </div>
           </div>
         </div>
@@ -85,7 +112,7 @@
             <td>{{ formatFecha(item.fechaHora) }}</td>
             <td><span class="id-badge">{{ item.idDinamico }}</span></td>
             <td><strong>{{ item.marca }}</strong></td>
-            <td>{{ item.cantidad }}</td>
+            <td>{{ item.cantidadRestante !== undefined ? item.cantidadRestante : item.cantidad }}</td>
             <td>{{ item.origen_destino || '-' }}</td>
             <td>
               <button @click="verCajasTarima(item.idDinamico, item.fechaHora)" class="btn-text" title="Ver detalle de cajas individuales">
@@ -379,6 +406,10 @@ export default {
         idDinamico: '',
         cajas: []
       },
+      dispatchMeta: null,
+      dispatchCount: 0,
+      dispatchSession: [],
+      scanTimer: null,
       filters: {
         fechaInicio: '',
         fechaFin: '',
@@ -392,17 +423,6 @@ export default {
         cantidad: 30, // Default forzado a 30 cajas
         notas: '',
         nuevaMarca: false
-      },
-      formDesarme: {
-        idDinamico: ''
-      },
-      formTraslado: {
-        marca: '',
-        numTarima: null,
-        numCaseta: null,
-        cajaInput: '',
-        cajasIds: [],
-        nuevaMarca: false
       }
     }
   },
@@ -412,6 +432,57 @@ export default {
     this.$nextTick(() => {
       if (this.$refs.scannerInputRef) this.$refs.scannerInputRef.focus();
     });
+    // Asegurar que el input siempre tenga foco (si se hace click fuera)
+    document.addEventListener('click', this.handleGlobalClick);
+  },
+  computed: {
+    // Calculamos el resumen de las tarjetas SUPERIORES basándonos 
+    // EXCLUSIVAMENTE en lo que aparece en la tabla de DETALLES DE TARIMAS.
+    resumenStock() {
+      const summary = {};
+      
+      this.stockDetalles.forEach(item => {
+        if (!summary[item.marca]) {
+          summary[item.marca] = {
+            marca: item.marca,
+            completas: 0,
+            incompletas: 0,
+            total: 0
+          };
+        }
+        
+        const q = item.cantidadRestante !== undefined ? item.cantidadRestante : item.cantidad;
+        summary[item.marca].total += q;
+        
+        if (q >= 30) {
+          summary[item.marca].completas++;
+        } else if (q > 0) {
+          summary[item.marca].incompletas++;
+        }
+      });
+      
+      return Object.values(summary).sort((a, b) => a.marca.localeCompare(b.marca));
+    }
+  },
+  beforeUnmount() {
+    document.removeEventListener('click', this.handleGlobalClick);
+  },
+  watch: {
+    // Escuchar cambios en el input para disparar salida automática
+    escaneoId(newVal) {
+      if (!newVal) return;
+      
+      // Limpiar timer anterior
+      if (this.scanTimer) clearTimeout(this.scanTimer);
+      
+      // Si el ID tiene formato de Tarima o Caja y tiene una longitud razonable,
+      // esperamos un breve momento de silencio (300ms) para procesar
+      if (newVal.length >= 8) {
+        this.scanTimer = setTimeout(() => {
+          this.procesarEscaneo();
+        }, 400); // 400ms de espera después del último caracter
+      }
+    }
   },
   methods: {
     async fetchData() {
@@ -493,58 +564,14 @@ export default {
         nuevaMarca: false
       };
     },
-    async desarmarTarima() {
-      if (!this.formDesarme.idDinamico) return;
-      this.savingDesarme = true;
-      try {
-        const res = await api.post('/bodega/desarmar', { idDinamico: this.formDesarme.idDinamico.trim() });
-        if (res.data.success) {
-          this.showModalDesarmar = false;
-          this.formDesarme.idDinamico = '';
-          this.fetchData();
-          alert('✅ ' + res.data.message);
-        }
-      } catch (err) {
-        alert('❌ Error al desarmar: ' + (err.response?.data?.message || err.message));
-      } finally {
-        this.savingDesarme = false;
-      }
-    },
-    agregarCajaTraslado() {
-      const v = this.formTraslado.cajaInput.trim();
-      if (!v) return;
-      let cleanId = v;
-      const match = v.match(/^(C-C\d+-\d{5})/);
-      if (match) cleanId = match[1];
-
-      if (!this.formTraslado.cajasIds.includes(cleanId)) {
-        this.formTraslado.cajasIds.push(cleanId);
-      }
-      this.formTraslado.cajaInput = '';
-    },
-    async trasladarCajas() {
-      if (this.formTraslado.cajasIds.length === 0 || !this.formTraslado.marca || !this.formTraslado.numTarima || !this.formTraslado.numCaseta) return;
-      
-      this.savingTraslado = true;
-      try {
-        const payload = {
-          cajasIds: this.formTraslado.cajasIds,
-          marca: this.formTraslado.marca,
-          numTarima: this.formTraslado.numTarima,
-          numCaseta: this.formTraslado.numCaseta
-        };
-        const res = await api.post('/bodega/trasladar-cajas', payload);
-        if (res.data.success) {
-          this.showModalTraslado = false;
-          this.formTraslado = { marca: '', numTarima: null, numCaseta: null, cajaInput: '', cajasIds: [], nuevaMarca: false };
-          this.fetchData();
-          alert('✅ ' + res.data.message);
-        }
-      } catch (err) {
-        alert('❌ Error de Armado: ' + (err.response?.data?.message || err.message));
-      } finally {
-        this.savingTraslado = false;
-      }
+    resetDispatch() {
+      this.dispatchSession = [];
+      this.dispatchCount = 0;
+      this.dispatchMeta = null;
+      this.escaneoId = '';
+      this.$nextTick(() => {
+        if (this.$refs.scannerInputRef) this.$refs.scannerInputRef.focus();
+      });
     },
     async verCajasTarima(idDinamico, fechaHora) {
       if (!idDinamico || !idDinamico.includes('-')) {
@@ -595,14 +622,35 @@ export default {
       }
     },
     async procesarEscaneo() {
-      if (!this.escaneoId.trim()) return;
+      // Limpiar cualquier timer de auto-escaneo pendiente para evitar doble ejecución
+      if (this.scanTimer) clearTimeout(this.scanTimer);
+      
+      if (!this.escaneoId.trim() || this.procesandoEscaneo) return;
+      
+      const targetId = this.escaneoId.trim();
       this.procesandoEscaneo = true;
       try {
-        const res = await api.post('/bodega/salida-escaner', { idDinamico: this.escaneoId.trim() });
+        const res = await api.post('/bodega/salida-escaner', { idDinamico: targetId });
         if (res.data.success) {
-          alert('✅ ' + res.data.message);
+          // Detect quantity added from server response
+          const qty = res.data.cantidad || (targetId.startsWith('TRM-') ? 30 : 1);
+          let pTipo = 'caja';
+          if (targetId.startsWith('TRM-')) {
+            pTipo = 'tarima';
+          }
+          
+          this.dispatchSession.unshift({
+            id: targetId,
+            cantidad: qty,
+            tipo: pTipo
+          });
+          
+          this.dispatchCount += qty;
+          
           this.escaneoId = '';
           this.fetchData();
+          
+          // Audio feedback could go here for successful scan
         }
       } catch (err) {
         console.error('Error al procesar escaneo:', err);
@@ -625,6 +673,15 @@ export default {
         hour: '2-digit',
         minute: '2-digit'
       });
+    },
+    handleGlobalClick(e) {
+      // Si el click no fue dentro de un modal o un input específico, devolver el foco al scanner
+      if (this.showModal || this.showModalDesarmar || this.showModalTraslado || this.cajasModal.show) return;
+      
+      const target = e.target;
+      if (target.tagName !== 'INPUT' && target.tagName !== 'SELECT' && target.tagName !== 'BUTTON') {
+        if (this.$refs.scannerInputRef) this.$refs.scannerInputRef.focus();
+      }
     }
   }
 }
@@ -743,9 +800,14 @@ export default {
   line-height: 1;
 }
 
-.quantity.highlight {
+.quantity.highlight-green {
   color: #28a745;
-  font-size: 2.5rem;
+  font-size: 2.2rem;
+}
+
+.quantity.highlight-yellow {
+  color: #f39c12;
+  font-size: 2.2rem;
 }
 
 .unit {
@@ -1026,5 +1088,161 @@ textarea:focus {
   margin-bottom: 1.5rem;
   padding-bottom: 1rem;
   border-bottom: 2px solid #f1f3f5;
+}
+
+/* Dispatch Module Styles */
+.dispatch-module {
+  background: white;
+  border-left: 5px solid #630d02;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.08);
+}
+
+.dispatch-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 15px;
+  border-bottom: 2px dashed #eee;
+  padding-bottom: 15px;
+}
+
+.dispatch-header h3 {
+  margin: 0;
+  color: #630d02;
+  font-size: 1.4rem;
+}
+
+.meta-setup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #f8f9fa;
+  padding: 8px 15px;
+  border-radius: 30px;
+}
+
+.meta-input {
+  width: 120px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid #ccc;
+  font-weight: bold;
+  text-align: center;
+}
+
+.btn-clear {
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 0.8rem;
+}
+
+.dispatch-progress {
+  text-align: center;
+  padding: 15px;
+  background: #f1f3f5;
+  border-radius: 12px;
+  margin-top: 15px;
+  transition: all 0.3s ease;
+}
+
+.dispatch-progress.success {
+  background: #d4edda;
+  border: 1px solid #c3e6cb;
+}
+
+.dispatch-progress.over {
+  background: #fff3cd;
+  border: 1px solid #ffeeba;
+}
+
+.count-text {
+  font-size: 2.5rem;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.dispatch-progress.success .count-text {
+  color: #155724;
+}
+
+.dispatch-progress.over .count-text {
+  color: #856404;
+}
+
+.meta-text {
+  font-size: 1.2rem;
+  color: #6c757d;
+  margin-left: 10px;
+}
+
+.dispatch-session-list {
+  margin-top: 20px;
+  padding: 15px;
+  background: #f8f9fa;
+  border-radius: 10px;
+  border: 1px solid #dee2e6;
+}
+
+.session-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.session-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: white;
+  border: 1px solid #e9ecef;
+  margin-bottom: 5px;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 1rem;
+}
+
+.session-list li.caja {
+  border-left: 4px solid #17a2b8;
+}
+
+.session-list li.tarima {
+  border-left: 4px solid #28a745;
+}
+
+.item-qty {
+  font-weight: bold;
+  color: #28a745;
+}
+
+.dispatch-success-banner {
+  margin-top: 15px;
+  padding: 12px;
+  background: #28a745;
+  color: white;
+  text-align: center;
+  font-weight: bold;
+  border-radius: 8px;
+  font-size: 1.1rem;
+  animation: pulse 2s infinite;
+}
+
+.dispatch-warning-banner {
+  margin-top: 15px;
+  padding: 12px;
+  background: #ffc107;
+  color: #212529;
+  text-align: center;
+  font-weight: bold;
+  border-radius: 8px;
+  font-size: 1.1rem;
+}
+
+@keyframes pulse {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.02); }
+  100% { transform: scale(1); }
 }
 </style>

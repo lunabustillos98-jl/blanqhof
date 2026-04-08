@@ -33,7 +33,8 @@
         <table v-if="registros.length > 0">
           <thead>
             <tr>
-              <th># Caja</th>
+              <th># Caja (Física)</th>
+              <th>Cód. Dinámico</th>
               <th>Marca</th>
               <th>Peso (kg)</th>
               <th># Tarima</th>
@@ -47,6 +48,7 @@
                 @click="selectRow(item)" 
                 :class="{ selected: selectedData && selectedData.id === item.id }">
               <td>{{ item.numCaja }}</td>
+              <td><span class="id-badge-small">{{ item.idCajaDinamico || 'Pendiente' }}</span></td>
               <td>{{ item.marca || '-' }}</td>
               <td>{{ item.pesoKg }}</td>
               <td>{{ item.numTarima }}</td>
@@ -312,6 +314,17 @@ table tbody tr.selected {
 
 table tbody tr.selected td:first-child {
   padding-left: 8px; /* Compensate for the border */
+}
+
+.id-badge-small {
+  background: #f8f9fa;
+  color: #495057;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 0.85rem;
+  border: 1px solid #dee2e6;
+  font-weight: 600;
 }
 
 @media (max-width: 600px) {
