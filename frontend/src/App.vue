@@ -29,10 +29,55 @@
 <script>
 export default {
   name: 'App',
+  data() {
+    return {
+      scanBuffer: '',
+      lastScanTime: 0
+    }
+  },
+  mounted() {
+    window.addEventListener('keydown', this.handleGlobalScan);
+  },
+  beforeUnmount() {
+    window.removeEventListener('keydown', this.handleGlobalScan);
+  },
   methods: {
     logout() {
       localStorage.removeItem('auth_blanhof');
       this.$router.push('/login');
+    },
+    handleGlobalScan(e) {
+      // Si ya está en bodega, el componente BodegaView tiene su propio input y foco preferente
+      if (this.$route.path === '/bodega') return;
+      
+      const currentTime = Date.now();
+      // Tolerancia: 400ms para soportar escáneres inalámbricos o Bluetooth
+      if (currentTime - this.lastScanTime > 400) {
+        this.scanBuffer = '';
+      }
+      this.lastScanTime = currentTime;
+      
+      if (e.key === 'Enter') {
+        if (this.scanBuffer.length > 5) {
+          const barcode = this.scanBuffer.trim();
+          this.scanBuffer = '';
+          
+          // Limpieza de caracteres del escáner
+          let cleaned = barcode.replace(/'/g, '-').trim();
+          const cajaMatch = cleaned.match(/(C-C\d+-\d+)/);
+          const tarimaMatch = cleaned.match(/(TRM-\d+-C\d+-\d+)/);
+          
+          if (cajaMatch || tarimaMatch) {
+            e.preventDefault();
+            // Ir a bodega despachando el código
+            this.$router.push({ path: '/bodega', query: { autoScan: cleaned, t: Date.now() } });
+          }
+        }
+      } else {
+        if (e.key && e.key.length === 1) { // Acumular presiones de teclas
+          this.scanBuffer += e.key;
+        }
+      }
     }
   }
 }

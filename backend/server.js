@@ -104,17 +104,24 @@ app.post('/api/inventario', (req, res) => {
               `;
               db.run(linkQuery, [idDinamico, numTarima, Number(numTarima), numCaseta, `C${numCaseta}`], (errL) => {
                 if (errL) console.error('Error vinculando cajas automáticas:', errL.message);
+                res.json({ 
+                  success: true, 
+                  message: 'Registro inventariado correctamente',
+                  id: lastId,
+                  idCajaDinamico: idCaja,
+                  idTarimaDinamico: idDinamico
+                });
               });
             }
           });
+        } else {
+          res.json({ 
+            success: true, 
+            message: 'Registro inventariado correctamente',
+            id: lastId,
+            idCajaDinamico: idCaja
+          });
         }
-
-        res.json({ 
-          success: true, 
-          message: 'Registro inventariado correctamente',
-          id: lastId,
-          idCajaDinamico: idCaja
-        });
       });
     });
   });
@@ -701,13 +708,30 @@ app.post('/api/bodega/trasladar-cajas', (req, res) => {
 app.post('/api/bodega/salida-escaner', (req, res) => {
   let { idDinamico } = req.body;
   if (!idDinamico) {
-    return res.status(400).json({ success: false, message: 'Debe proporcionar el ID de la Tarima' });
+    return res.status(400).json({ success: false, message: 'Debe proporcionar el ID de la Tarima o Caja' });
   }
 
-  // Si escanean el código largo de caja (Ej: C-C3-00012MARCA08/04/26...), extraer solo el ID Dinámico
-  const cajaMatch = idDinamico.match(/^(C-C\d+-\d{5})/);
+  const originalId = idDinamico;
+  
+  // NORMALIZACIÓN: Corregir errores de teclado y limpiar espacios
+  idDinamico = idDinamico.replace(/'/g, '-').trim();
+
+  // EXTRACCIÓN INTELIGENTE:
+  // 1. Buscar patrón de Caja (C-C3-09608...)
+  const cajaMatch = idDinamico.match(/(C-C\d+-\d+)/);
+  // 2. Buscar patrón de Tarima (TRM-0085-C3-128...)
+  const tarimaMatch = idDinamico.match(/(TRM-\d+-C\d+-\d+)/);
+
   if (cajaMatch) {
     idDinamico = cajaMatch[1];
+  } else if (tarimaMatch) {
+    idDinamico = tarimaMatch[1];
+  }
+
+  console.log(`[Escáner] Original: "${originalId}" -> Procesado: "${idDinamico}"`);
+
+  if (!idDinamico) {
+    return res.status(400).json({ success: false, message: 'No se pudo identificar un ID válido de Caja o Tarima en el escaneo' });
   }
 
   // 1. Verificar si existe la entrada de esa tarima o caja
@@ -732,7 +756,8 @@ app.post('/api/bodega/salida-escaner', (req, res) => {
           res.json({ 
             success: true, 
             message: `Salida de ${isBox ? 'Caja Individual' : 'Tarima'} (${itemIdDinamico}) registrada con ${itemCant} cajas`,
-            cantidad: itemCant 
+            cantidad: itemCant,
+            idDinamico: itemIdDinamico
           });
         });
       });
@@ -785,8 +810,15 @@ app.post('/api/bodega/salida-escaner', (req, res) => {
 
 // Desarmar Tarima a Cajas Sueltas (Individuales o Genéricas)
 app.post('/api/bodega/desarmar', (req, res) => {
-  const { idDinamico } = req.body;
+  let { idDinamico } = req.body;
   if (!idDinamico) return res.status(400).json({success: false, message: 'ID Requerido'});
+
+  // Normalizar y extraer solo el patrón TRM
+  idDinamico = idDinamico.replace(/'/g, '-').trim();
+  const tarimaMatch = idDinamico.match(/(TRM-\d+-C\d+-\d+)/);
+  if (tarimaMatch) {
+    idDinamico = tarimaMatch[1];
+  }
 
   if (!idDinamico.startsWith('TRM-')) return res.status(400).json({success:false, message: 'Debe escanear una Tarima válida (TRM-...)'});
 

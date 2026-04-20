@@ -20,10 +20,6 @@
         </div>
       </div>
       
-      <div class="dispatch-progress" :class="{'success': dispatchMeta > 0 && dispatchCount === dispatchMeta, 'over': dispatchMeta > 0 && dispatchCount > dispatchMeta}">
-        <span class="count-text">{{ dispatchCount }} <small>cajas despachadas</small></span>
-        <span v-if="dispatchMeta > 0" class="meta-text">/ {{ dispatchMeta }} meta</span>
-      </div>
       
       <div class="scanner-input-group" style="margin-top: 15px;">
         <div class="input-row">
@@ -45,8 +41,14 @@
       <div v-if="dispatchSession.length > 0" class="dispatch-session-list">
         <ul class="session-list">
           <li v-for="(item, index) in dispatchSession" :key="index" :class="item.tipo">
-            <span>✅ {{ item.id }}</span>
-            <span class="item-qty">+{{ item.cantidad }} cajas</span>
+            <template v-if="item.tipo !== 'error'">
+              <span>✅ {{ item.id }}</span>
+              <span class="item-qty">+{{ item.cantidad }} cajas</span>
+            </template>
+            <template v-else>
+              <span>❌ {{ item.id }}</span>
+              <span class="item-error" style="color: #dc3545; font-size: 0.85rem;">{{ item.mensaje }}</span>
+            </template>
           </li>
         </ul>
       </div>
@@ -482,6 +484,23 @@ export default {
           this.procesarEscaneo();
         }, 400); // 400ms de espera después del último caracter
       }
+    },
+    // Escuchar si provengo de un escaneo global (desde otra pestaña)
+    '$route.query.autoScan': {
+      immediate: true,
+      handler(newVal) {
+        if (newVal) {
+          this.escaneoId = newVal;
+          this.$nextTick(() => {
+            this.procesarEscaneo();
+            // Limpiar la URL para evitar reprocesar si se refresca la página
+            const query = { ...this.$route.query };
+            delete query.autoScan;
+            delete query.t;
+            this.$router.replace({ query });
+          });
+        }
+      }
     }
   },
   methods: {
@@ -628,7 +647,9 @@ export default {
       if (!this.escaneoId.trim() || this.procesandoEscaneo) return;
       
       const targetId = this.escaneoId.trim();
+      this.escaneoId = ''; // Limpiar barra inmediatamente para el siguiente escaneo automático
       this.procesandoEscaneo = true;
+
       try {
         const res = await api.post('/bodega/salida-escaner', { idDinamico: targetId });
         if (res.data.success) {
@@ -640,22 +661,25 @@ export default {
           }
           
           this.dispatchSession.unshift({
-            id: targetId,
+            id: res.data.idDinamico || targetId,
             cantidad: qty,
             tipo: pTipo
           });
           
           this.dispatchCount += qty;
-          
-          this.escaneoId = '';
           this.fetchData();
-          
-          // Audio feedback could go here for successful scan
         }
       } catch (err) {
         console.error('Error al procesar escaneo:', err);
-        const errMsg = err.response?.data?.message || 'Error al procesar la salida de bodega';
-        alert('❌ Error: ' + errMsg);
+        const errMsg = err.response?.data?.message || 'Error al procesar la salida';
+        
+        // Log error en la lista en lugar de bloquear con un alert()
+        this.dispatchSession.unshift({
+          id: targetId,
+          cantidad: 0,
+          tipo: 'error',
+          mensaje: errMsg
+        });
       } finally {
         this.procesandoEscaneo = false;
         this.$nextTick(() => {
@@ -1210,6 +1234,11 @@ textarea:focus {
 
 .session-list li.tarima {
   border-left: 4px solid #28a745;
+}
+
+.session-list li.error {
+  border-left: 4px solid #dc3545;
+  background-color: #fff3f3;
 }
 
 .item-qty {
